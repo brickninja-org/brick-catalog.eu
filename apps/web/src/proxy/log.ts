@@ -14,7 +14,7 @@ export const logProxy: ProxyHandler = async (request, next, context) => {
     ?? request.headers.get('x-real-ip')
     ?? request.headers.get('x-forwarded-for');
 
-  console.log(`> [${requestId}] ${request.method} ${request.nextUrl.pathname}${request.nextUrl.search}${ip ? ` (${ip})` : ''}`);
+  console.log(`> [${requestId}] ${request.method} ${request.nextUrl.pathname}${ip ? ` (${ip})` : ''}`);
 
   const response = await next(request);
 
@@ -23,3 +23,4 @@ export const logProxy: ProxyHandler = async (request, next, context) => {
 
   return response;
 };
+

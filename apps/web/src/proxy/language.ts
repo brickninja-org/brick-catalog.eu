@@ -29,10 +29,10 @@ export const languageProxy: ProxyHandler = async (request, next, context) => {
 
     // if we attempted to do this already, show error
     if(request.cookies.has('redirect_loop')) {
-      return new NextResponse(`Could not redirect to ${url.toString()}.`, { status: 500 });
+      return new NextResponse('Could not redirect to the language domain.', { status: 500 });
     }
 
-    console.log(`> Redirecting to ${url}`);
+    console.log(`> Redirecting to ${url.origin}${url.pathname}`);
 
     // create redirect
     const redirect = NextResponse.redirect(url);
@@ -86,3 +86,4 @@ function getLanguageFromAcceptLanguage(request: NextRequest): Language {
 
   return language;
 }
+

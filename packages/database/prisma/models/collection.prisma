@@ -1,0 +1,399 @@
+// Proposed module; add alongside the existing language.prisma and worker.prisma.
+// The identity and catalog bridge below are new, not existing project models.
+
+model CollectionOwner {
+  id String @id @default(uuid()) @db.Uuid
+
+  // Stable verified issuer + subject from the authentication provider.
+  authIssuer String
+  authSubject String
+  preferredCurrency String @default("EUR") @db.Char(3)
+
+  sessions CollectionSession[]
+  collections Collection[]
+  purchases CollectionPurchase[]
+  sales CollectionSale[]
+  imports CollectionImport[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([authIssuer, authSubject])
+}
+
+model CatalogCollectible {
+  id String @id @default(uuid()) @db.Uuid
+  kind CatalogCollectibleKind
+  // Internal canonical key; never derive identity from the translated name.
+  catalogKey String
+  name String
+  references CatalogCollectibleReference[]
+  purchaseLines CollectionPurchaseLine[]
+  items CollectionItem[]
+
+  @@unique([kind, catalogKey])
+  @@unique([id, kind])
+}
+
+enum CatalogCollectibleKind {
+  Set
+  Minifigure
+  Element
+  Other
+}
+
+model CatalogCollectibleReference {
+  id String @id @default(uuid()) @db.Uuid
+  collectibleId String @db.Uuid
+  collectible CatalogCollectible @relation(fields: [collectibleId, kind], references: [id, kind], onDelete: Restrict)
+  provider String
+  kind CatalogCollectibleKind
+  externalKey String
+
+  @@unique([provider, kind, externalKey])
+  @@index([collectibleId])
+}
+
+model Collection {
+  id String @id @default(uuid()) @db.Uuid
+  ownerId String @db.Uuid
+  owner CollectionOwner @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  name String
+  items CollectionItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([ownerId, id])
+  @@index([ownerId, name])
+}
+
+model CollectionPurchase {
+  id String @id @default(uuid()) @db.Uuid
+  ownerId String @db.Uuid
+  owner CollectionOwner @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+
+  retailer String?
+  orderReference String?
+  purchasedOn DateTime? @db.Date
+  currency String @db.Char(3)
+  // Amount due on the invoice, including tax, after invoice discounts.
+  invoiceTotal Decimal? @db.Decimal(19, 4)
+  state CollectionRecordState @default(Draft)
+  lines CollectionPurchaseLine[]
+  adjustments CollectionPurchaseAdjustment[]
+  payments CollectionPurchasePayment[]
+  evidence CollectionEvidence[]
+  notes String? @db.Text
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([ownerId, id])
+  @@index([ownerId, purchasedOn])
+  @@index([ownerId, retailer, orderReference])
+}
+
+enum CollectionRecordState {
+  Draft
+  Confirmed
+  Voided
+}
+
+model CollectionPurchaseLine {
+  id String @id @default(uuid()) @db.Uuid
+  ownerId String @db.Uuid
+  purchaseId String @db.Uuid
+  purchase CollectionPurchase @relation(fields: [ownerId, purchaseId], references: [ownerId, id], onDelete: Restrict)
+
+  collectibleId String @db.Uuid
+  collectible CatalogCollectible @relation(fields: [collectibleId], references: [id], onDelete: Restrict)
+  quantity Int
+  // Entire line, including tax, before explicitly registered adjustments.
+  grossAmount Decimal? @db.Decimal(19, 4)
+  sourceDescription String?
+  allocations CollectionPurchaseAllocation[]
+  items CollectionItem[]
+
+  @@unique([ownerId, purchaseId, id])
+  @@unique([ownerId, id, collectibleId])
+  @@index([ownerId, collectibleId])
+}
+
+model CollectionPurchaseAdjustment {
+  id String @id @default(uuid()) @db.Uuid
+  ownerId String @db.Uuid
+  purchaseId String @db.Uuid
+  purchase CollectionPurchase @relation(fields: [ownerId, purchaseId], references: [ownerId, id], onDelete: Restrict)
+  kind CollectionAdjustmentKind
+  // Positive absolute amount; kind determines whether it is added or subtracted.
+  amount Decimal @db.Decimal(19, 4)
+  label String?
+  allocations CollectionPurchaseAllocation[]
+
+  @@unique([ownerId, purchaseId, id])
+}
+
+enum CollectionAdjustmentKind {
+  Discount
+  Shipping
+  Fee
+  // Redeemed bonus value NOT already represented in invoice discount or tender.
+  RewardRedeemed
+}
+
+model CollectionPurchaseAllocation {
+  ownerId String @db.Uuid
+  purchaseId String @db.Uuid
+  adjustmentId String @db.Uuid
+  lineId String @db.Uuid
+  adjustment CollectionPurchaseAdjustment @relation(fields: [ownerId, purchaseId, adjustmentId], references: [ownerId, purchaseId, id], onDelete: Restrict)
+  line CollectionPurchaseLine @relation(fields: [ownerId, purchaseId, lineId], references: [ownerId, purchaseId, id], onDelete: Restrict)
+  amount Decimal @db.Decimal(19, 4)
+
+  @@id([ownerId, purchaseId, adjustmentId, lineId])
+  @@index([ownerId, purchaseId, lineId])
+}
+
+model CollectionPurchasePayment {
+  id String @id @default(uuid()) @db.Uuid
+  ownerId String @db.Uuid
+  purchaseId String @db.Uuid
+  purchase CollectionPurchase @relation(fields: [ownerId, purchaseId], references: [ownerId, id], onDelete: Restrict)
+  kind CollectionPaymentKind
+  amount Decimal @db.Decimal(19, 4)
+  // For gift cards/credits, economic cost of the redeemed value when known.
+  // For ordinary money, equal to amount. NULL = unknown, NOT free.
+  economicCost Decimal? @db.Decimal(19, 4)
+  label String?
+  receivedAt DateTime?
+
+  @@index([ownerId, purchaseId])
+}
+
+enum CollectionPaymentKind {
+  Money
+  GiftCard
+  StoreCredit
+  RewardCredit
+  Other
+}
+
+model CollectionItem {
+  id String @id @default(uuid()) @db.Uuid
+  ownerId String @db.Uuid
+  collectionId String @db.Uuid
+  collection Collection @relation(fields: [ownerId, collectionId], references: [ownerId, id], onDelete: Restrict)
+  collectibleId String @db.Uuid
+  collectible CatalogCollectible @relation(fields: [collectibleId], references: [id], onDelete: Restrict)
+  purchaseLineId String? @db.Uuid
+  purchaseLine CollectionPurchaseLine? @relation(fields: [ownerId, purchaseLineId, collectibleId], references: [ownerId, id, collectibleId], onDelete: Restrict)
+
+  // One copy per set/minifigure; element lots may have quantity > 1.
+  quantity Int @default(1)
+  condition CollectionCondition @default(Unknown)
+  completeness CollectionCompleteness @default(Unknown)
+  boxCondition CollectionPackagingCondition @default(Unknown)
+  instructionsCondition CollectionPackagingCondition @default(Unknown)
+  status CollectionItemStatus @default(Owned)
+  acquiredOn DateTime? @db.Date
+  purpose CollectionPurpose @default(Unspecified)
+
+  // Confirmed economic acquisition cost of this whole item/lot.
+  costBasisAmount Decimal? @db.Decimal(19, 4)
+  costBasisCurrency String? @db.Char(3)
+  location String?
+  notes String? @db.Text
+  saleLines CollectionSaleLine[]
+  refunds CollectionPurchaseRefund[]
+  events CollectionItemEvent[]
+  externalReferences CollectionItemReference[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([ownerId, id])
+  @@index([ownerId, collectionId, status])
+  @@index([ownerId, collectibleId])
+  @@index([ownerId, purchaseLineId])
+}
+
+enum CollectionCondition {
+  Unknown
+  Sealed
+  New
+  Used
+}
+
+enum CollectionCompleteness {
+  Unknown
+  Complete
+  Incomplete
+}
+
+enum CollectionPackagingCondition {
+  Unknown
+  Present
+  Missing
+  Damaged
+  NotApplicable
+}
+
+enum CollectionPurpose {
+  Unspecified
+  Personal
+  Investment
+  Resale
+}
+
+enum CollectionItemStatus {
+  Owned
+  ForSale
+  Sold
+  Returned
+  Lost
+}
+
+model CollectionSale {
+  id String @id @default(uuid()) @db.Uuid
+  ownerId String @db.Uuid
+  owner CollectionOwner @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  soldOn DateTime? @db.Date
+  marketplace String?
+  orderReference String?
+  currency String @db.Char(3)
+  state CollectionRecordState @default(Draft)
+  lines CollectionSaleLine[]
+  notes String? @db.Text
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([ownerId, id])
+  @@index([ownerId, soldOn])
+}
+
+model CollectionSaleLine {
+  id String @id @default(uuid()) @db.Uuid
+  ownerId String @db.Uuid
+  saleId String @db.Uuid
+  sale CollectionSale @relation(fields: [ownerId, saleId], references: [ownerId, id], onDelete: Restrict)
+  itemId String @db.Uuid
+  item CollectionItem @relation(fields: [ownerId, itemId], references: [ownerId, id], onDelete: Restrict)
+  // Sell entire item/lot; split a lot transactionally before a partial sale.
+  quantity Int
+  proceeds Decimal @db.Decimal(19, 4)
+  fees Decimal @default(0) @db.Decimal(19, 4)
+  shippingCost Decimal @default(0) @db.Decimal(19, 4)
+  // Snapshot at confirmation, in the ORIGINAL currency, not the sale currency.
+  costBasisAmount Decimal? @db.Decimal(19, 4)
+  costBasisCurrency String? @db.Char(3)
+
+  @@unique([ownerId, saleId, itemId])
+  @@index([ownerId, itemId])
+}
+
+model CollectionImport {
+  id String @id @default(uuid()) @db.Uuid
+  ownerId String @db.Uuid
+  owner CollectionOwner @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  source String
+  fileHash String
+  status CollectionImportStatus @default(Pending)
+  evidence CollectionEvidence[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([ownerId, source, fileHash])
+  @@unique([ownerId, id])
+}
+
+enum CollectionImportStatus {
+  Pending
+  Review
+  Applied
+  Failed
+}
+
+model CollectionEvidence {
+  id String @id @default(uuid()) @db.Uuid
+  ownerId String @db.Uuid
+  importId String @db.Uuid
+  import CollectionImport @relation(fields: [ownerId, importId], references: [ownerId, id], onDelete: Restrict)
+  purchaseId String? @db.Uuid
+  purchase CollectionPurchase? @relation(fields: [ownerId, purchaseId], references: [ownerId, id], onDelete: Restrict)
+  // Private object key, never a public URL. Delete source file on retention expiry.
+  objectKey String?
+  sourceHash String
+  // Redacted structured proposal; financial fields remain unconfirmed until review.
+  extractedData Json?
+  createdAt DateTime @default(now())
+
+  @@unique([ownerId, importId, sourceHash])
+  @@index([ownerId, purchaseId])
+}
+
+model CollectionItemReference {
+  id String @id @default(uuid()) @db.Uuid
+  ownerId String @db.Uuid
+  itemId String @db.Uuid
+  item CollectionItem @relation(fields: [ownerId, itemId], references: [ownerId, id], onDelete: Restrict)
+  provider String
+  connectionKey String
+  externalKey String
+
+  @@unique([ownerId, provider, connectionKey, externalKey])
+  @@index([ownerId, itemId])
+}
+
+model CollectionPurchaseRefund {
+  id String @id @default(uuid()) @db.Uuid
+  ownerId String @db.Uuid
+  itemId String @db.Uuid
+  item CollectionItem @relation(fields: [ownerId, itemId], references: [ownerId, id], onDelete: Restrict)
+  refundedOn DateTime? @db.Date
+  currency String @db.Char(3)
+  amount Decimal @db.Decimal(19, 4)
+  // Actual restored economic value, potentially different for reward/store credit.
+  economicAmount Decimal? @db.Decimal(19, 4)
+  returned Boolean @default(false)
+  state CollectionRecordState @default(Draft)
+  reference String?
+  createdAt DateTime @default(now())
+
+  @@index([ownerId, itemId, refundedOn])
+}
+
+model CollectionItemEvent {
+  id String @id @default(uuid()) @db.Uuid
+  ownerId String @db.Uuid
+  itemId String @db.Uuid
+  item CollectionItem @relation(fields: [ownerId, itemId], references: [ownerId, id], onDelete: Restrict)
+  kind String
+  // Redacted before/after fields; application role must be append-only.
+  changes Json
+  occurredAt DateTime @default(now())
+
+  @@index([ownerId, itemId, occurredAt])
+}
+
+model CollectionSession {
+  tokenHash String @id @db.Char(64)
+  ownerId String @db.Uuid
+  owner CollectionOwner @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([ownerId])
+  @@index([expiresAt])
+}
+
+model CollectionAuthRequest {
+  stateHash String @id @db.Char(64)
+  verifier String
+  issuer String
+  redirectUri String
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}
